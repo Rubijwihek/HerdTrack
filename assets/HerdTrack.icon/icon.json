@@ -1,0 +1,49 @@
+{
+  "fill" : {
+    "solid" : "display-p3:0.38039,0.72941,0.91373,1.00000"
+  },
+  "fill-specializations" : [
+    {
+      "value" : {
+        "solid" : "display-p3:0.38039,0.72941,0.91373,1.00000"
+      }
+    },
+    {
+      "appearance" : "dark",
+      "value" : {
+        "solid" : "display-p3:0.08235,0.15686,0.24706,1.00000"
+      }
+    }
+  ],
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "image-name-specializations" : [
+            {
+              "value" : "herdtrack-icon-3-1024.png"
+            },
+            {
+              "appearance" : "dark",
+              "value" : "herdtrack-icon-3-dark-1024.png"
+            }
+          ],
+          "name" : "herdtrack-icon"
+        }
+      ],
+      "shadow" : {
+        "kind" : "none",
+        "opacity" : 0
+      },
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "squares" : [
+      "iOS"
+    ]
+  }
+}
