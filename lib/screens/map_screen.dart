@@ -167,7 +167,7 @@ class _MapScreenState extends State<MapScreen> with SingleTickerProviderStateMix
               constrained: false,
               boundaryMargin: const EdgeInsets.all(700),
               minScale: 0.25,
-              maxScale: 3.5,
+              maxScale: 12.0,
               onInteractionStart: (_) => _fly.stop(),
               child: SizedBox.square(
                 dimension: MapGeometry.worldSize,
@@ -276,6 +276,20 @@ class _Header extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final total = store.cows.length;
+    final ble = store.ble;
+    final pkt = ble.lastPacket;
+    final badgeColor = ble.isConnected
+        ? (pkt?.hasValidCoordinates == true ? AppColors.green : AppColors.sky)
+        : (store.simulating ? AppColors.green : AppColors.muted);
+    final badgeTint = ble.isConnected
+        ? (pkt?.hasValidCoordinates == true ? AppColors.greenLight : AppColors.skyLight)
+        : (store.simulating ? AppColors.greenLight : AppColors.line);
+    final badgeText = ble.isConnected
+        ? (pkt == null
+              ? 'BLE OK'
+              : (pkt.hasValidCoordinates ? 'GPS · ${pkt.rssi ?? '--'} dBm' : 'BLE · Sin fix'))
+        : (ble.isBusy ? 'Buscando...' : (store.simulating ? 'Simulado' : 'En pausa'));
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -299,17 +313,17 @@ class _Header extends StatelessWidget {
                         Container(
                           padding: const EdgeInsets.fromLTRB(2, 2, 9, 2),
                           decoration: BoxDecoration(
-                            color: store.simulating ? AppColors.greenLight : AppColors.line,
+                            color: badgeTint,
                             borderRadius: BorderRadius.circular(99),
                           ),
                           child: Row(
                             children: [
-                              PulseDot(color: store.simulating ? AppColors.green : AppColors.muted, size: 6),
+                              PulseDot(color: badgeColor, size: 6),
                               Text(
-                                store.simulating ? 'En vivo' : 'En pausa',
+                                badgeText,
                                 style: AppText.label(
                                   11,
-                                  color: store.simulating ? AppColors.green : AppColors.muted,
+                                  color: badgeColor,
                                   weight: FontWeight.w800,
                                 ),
                               ),
@@ -320,7 +334,9 @@ class _Header extends StatelessWidget {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '${store.ranch.name} · radio ${store.ranch.radiusM.round()} m',
+                      ble.isConnected && pkt != null
+                          ? '${pkt.collarId} · ${pkt.satellites} sat · SNR ${pkt.snr?.toStringAsFixed(1) ?? '--'} · radio ${store.ranch.radiusM.round()} m'
+                          : '${store.ranch.name} · radio ${store.ranch.radiusM.round()} m',
                       style: AppText.label(12.5),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -328,6 +344,17 @@ class _Header extends StatelessWidget {
                   ],
                 ),
               ),
+              CircleButton(
+                icon: ble.isConnected
+                    ? Icons.bluetooth_connected_rounded
+                    : (ble.isBusy ? Icons.bluetooth_searching_rounded : Icons.bluetooth_rounded),
+                onTap: ble.isBusy ? null : () => ble.isConnected ? ble.disconnect() : ble.connect(),
+                size: 42,
+                background: ble.isConnected ? AppColors.skyLight : AppColors.cream,
+                foreground: ble.isConnected ? AppColors.sky : AppColors.ink,
+                shadow: false,
+              ),
+              const SizedBox(width: 6),
               CircleButton(
                 icon: Icons.fit_screen_rounded,
                 onTap: onFit,

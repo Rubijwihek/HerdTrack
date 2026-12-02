@@ -3,7 +3,9 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../data/herd_store.dart';
+import '../models/cow.dart';
 import '../models/ranch.dart';
+import '../services/ble_telemetry_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/art/farm_scene.dart';
 import '../widgets/common.dart';
@@ -29,13 +31,59 @@ class _RanchScreenState extends State<RanchScreen> {
     await store.updateRanch(apply(value.trim()));
   }
 
+  Future<void> _editCoordinates(RanchSettings ranch) async {
+    final initial = '${ranch.centerLat.toStringAsFixed(6)}, ${ranch.centerLng.toStringAsFixed(6)}';
+    final value = await showDialog<String>(
+      context: context,
+      builder: (context) => _TextDialog(title: 'Centro del rancho (lat, lon)', initial: initial),
+    );
+    if (value == null || !mounted) return;
+    final parts = value.split(',');
+    if (parts.length != 2) return;
+    final lat = double.tryParse(parts[0].trim());
+    final lng = double.tryParse(parts[1].trim());
+    if (lat == null || lng == null) return;
+    await HerdScope.read(context).centerRanchAt(lat, lng);
+  }
+
+  Future<void> _pickLiveCow(HerdStore store) async {
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.fromLTRB(18, 4, 18, 20),
+          children: [
+            Text('Vincular collar VACA01', style: AppText.title(18)),
+            const SizedBox(height: 6),
+            Text('Elige qué vaca del hato se moverá con las coordenadas reales del collar:', style: AppText.body(13)),
+            const SizedBox(height: 12),
+            for (final Cow c in store.cows)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(c.name, style: AppText.title(15)),
+                subtitle: Text('#${c.tag} · ${c.breed}', style: AppText.label(12.5)),
+                trailing: c.id == store.liveCowId ? const Icon(Icons.check_circle_rounded, color: AppColors.green) : null,
+                onTap: () => Navigator.pop(context, c.id),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (picked != null && mounted) {
+      await store.setLiveCow(picked);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final store = HerdScope.of(context);
     final ranch = store.ranch;
     final cows = store.cows;
+    final ble = store.ble;
+    final pkt = ble.lastPacket;
     final top = MediaQuery.paddingOf(context).top;
-    final radius = _radiusDraft ?? ranch.radiusM;
+    final radius = (_radiusDraft ?? ranch.radiusM).clamp(20.0, 1200.0);
     final insideAtRadius = cows.where((c) => store.metersOf(c).distance <= radius).length;
     final areaHa = math.pi * radius * radius / 10000;
     final avgBattery = cows.isEmpty ? 0 : cows.fold<int>(0, (s, c) => s + c.battery) ~/ cows.length;
@@ -108,9 +156,9 @@ class _RanchScreenState extends State<RanchScreen> {
                       const SizedBox(height: 8),
                       Slider(
                         value: radius,
-                        min: 300,
+                        min: 20,
                         max: 1200,
-                        divisions: 18,
+                        divisions: 59,
                         label: '${radius.round()} m',
                         onChanged: (v) => setState(() => _radiusDraft = v),
                         onChangeEnd: (v) async {
@@ -123,13 +171,103 @@ class _RanchScreenState extends State<RanchScreen> {
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text('300 m', style: AppText.label(11)),
+                            Text('20 m', style: AppText.label(11)),
                             Text('1.2 km', style: AppText.label(11)),
                           ],
                         ),
                       ),
                       const SizedBox(height: 10),
                       Text('Recibirás una alerta cuando una vaca cruce el cerco.', style: AppText.label(12)),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+                SectionCard(
+                  title: 'Estación base BLE',
+                  icon: Icons.bluetooth_connected_rounded,
+                  iconColor: ble.isConnected ? AppColors.green : AppColors.sky,
+                  iconTint: ble.isConnected ? AppColors.greenLight : AppColors.skyLight,
+                  trailing: StatusPill(
+                    label: switch (ble.state) {
+                      BleLinkState.connected => 'Conectado',
+                      BleLinkState.scanning => 'Buscando...',
+                      BleLinkState.connecting => 'Conectando...',
+                      BleLinkState.error => 'Error',
+                      BleLinkState.disconnected => 'Sin enlace',
+                    },
+                    color: ble.isConnected
+                        ? AppColors.green
+                        : (ble.state == BleLinkState.error ? AppColors.red : AppColors.sky),
+                    tint: ble.isConnected
+                        ? AppColors.greenLight
+                        : (ble.state == BleLinkState.error ? AppColors.redLight : AppColors.skyLight),
+                    dense: true,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(ble.statusMessage, style: AppText.body(13)),
+                      const SizedBox(height: 12),
+                      PrimaryButton(
+                        label: ble.isConnected
+                            ? 'Desconectar estación base'
+                            : (ble.isBusy ? 'Buscando...' : 'Conectar a HerdTrack-Base'),
+                        icon: ble.isConnected ? Icons.bluetooth_disabled_rounded : Icons.bluetooth_searching_rounded,
+                        height: 48,
+                        color: ble.isConnected ? AppColors.redLight : AppColors.green,
+                        foreground: ble.isConnected ? AppColors.red : Colors.white,
+                        onTap: ble.isBusy ? null : () => ble.isConnected ? ble.disconnect() : ble.connect(),
+                      ),
+                      const SizedBox(height: 14),
+                      Row(
+                        children: [
+                          _Mini(
+                            value: pkt?.rssi != null ? '${pkt!.rssi} dBm' : '--',
+                            label: 'Señal LoRa',
+                            color: AppColors.sky,
+                          ),
+                          const SizedBox(width: 8),
+                          _Mini(
+                            value: pkt?.snr != null ? '${pkt!.snr!.toStringAsFixed(1)} dB' : '--',
+                            label: 'SNR',
+                            color: AppColors.green,
+                          ),
+                          const SizedBox(width: 8),
+                          _Mini(
+                            value: pkt != null ? '${pkt.satellites}' : '--',
+                            label: pkt?.hasValidCoordinates == true ? 'GPS Real' : 'Satélites',
+                            color: pkt?.hasValidCoordinates == true ? AppColors.green : AppColors.amber,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      _EditRow(
+                        label: 'Collar real',
+                        value: store.liveCow == null ? 'Sin vacas' : '${store.liveCow!.name} (#${store.liveCow!.tag})',
+                        onTap: cows.isEmpty ? null : () => _pickLiveCow(store),
+                      ),
+                      if (pkt != null) ...[
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(color: AppColors.cream, borderRadius: BorderRadius.circular(12)),
+                          child: Text(
+                            'Última trama (#${ble.packetCount}): ${pkt.raw}',
+                            style: AppText.label(11.5, color: AppColors.inkSoft),
+                          ),
+                        ),
+                      ],
+                      if (pkt?.hasValidCoordinates == true) ...[
+                        const SizedBox(height: 12),
+                        PrimaryButton(
+                          label: 'Fijar centro en el collar',
+                          icon: Icons.my_location_rounded,
+                          height: 46,
+                          color: AppColors.skyLight,
+                          foreground: AppColors.sky,
+                          onTap: () => store.centerRanchAt(pkt!.lat, pkt.lng),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -208,6 +346,7 @@ class _RanchScreenState extends State<RanchScreen> {
                       _EditRow(
                         label: 'Coordenadas',
                         value: '${ranch.centerLat.toStringAsFixed(4)}, ${ranch.centerLng.toStringAsFixed(4)}',
+                        onTap: () => _editCoordinates(ranch),
                       ),
                     ],
                   ),
