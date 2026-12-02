@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/cow.dart';
 import '../models/ranch.dart';
+import '../services/ble_telemetry_service.dart';
 import '../utils/format.dart';
 import 'seed_data.dart';
 
@@ -50,10 +51,15 @@ class _Wander {
 /// Single source of truth for the herd. Everything lives in memory and is
 /// mirrored to SharedPreferences as JSON — there is no backend.
 class HerdStore extends ChangeNotifier {
-  HerdStore._(this._prefs, this._cows, this._ranch, this._simulationAllowed);
+  HerdStore._(this._prefs, this._cows, this._ranch, this._simulationAllowed) {
+    _liveCowId = _prefs.getString(_liveCowKey) ?? (_cows.isNotEmpty ? _cows.first.id : null);
+    ble.onPacket = _handleBlePacket;
+    ble.addListener(notifyListeners);
+  }
 
   static const _cowsKey = 'herd.cows.v1';
   static const _ranchKey = 'herd.ranch.v1';
+  static const _liveCowKey = 'herd.liveCow.v1';
   static const tick = Duration(milliseconds: 1600);
 
   /// Loads persisted data, seeding the demo herd on first launch.
@@ -91,11 +97,92 @@ class HerdStore extends ChangeNotifier {
 
   final _events = StreamController<RangeEvent>.broadcast();
   final _inside = <String, bool>{};
+  final BleTelemetryService ble = BleTelemetryService();
+  String? _liveCowId;
 
   List<Cow> get cows => List.unmodifiable(_cows);
   RanchSettings get ranch => _ranch;
   Stream<RangeEvent> get rangeEvents => _events.stream;
   bool get simulating => _timer != null;
+  String? get liveCowId => (_liveCowId != null && byId(_liveCowId!) != null)
+      ? _liveCowId
+      : (_cows.isNotEmpty ? _cows.first.id : null);
+  Cow? get liveCow => liveCowId == null ? null : byId(liveCowId!);
+
+  Future<void> setLiveCow(String cowId) async {
+    _liveCowId = cowId;
+    await _prefs.setString(_liveCowKey, cowId);
+    notifyListeners();
+  }
+
+  /// Recenters the ranch map on real GPS coordinates and preserves the
+  /// relative positions of the other (simulated) cows around the new center.
+  Future<void> centerRanchAt(double lat, double lng) async {
+    final oldRanch = _ranch;
+    final newRanch = _ranch.copyWith(centerLat: lat, centerLng: lng);
+    final activeLiveId = liveCowId;
+    for (var i = 0; i < _cows.length; i++) {
+      final c = _cows[i];
+      if (c.id == activeLiveId && ble.lastPacket?.hasValidCoordinates == true) {
+        continue;
+      }
+      final rel = oldRanch.toMeters(c.lat, c.lng);
+      final (newLat, newLng) = newRanch.fromMeters(rel);
+      _cows[i] = c.copyWith(lat: newLat, lng: newLng);
+    }
+    _ranch = newRanch;
+    _wander.clear();
+    _syncInside();
+    notifyListeners();
+    await _prefs.setString(_ranchKey, jsonEncode(_ranch.toJson()));
+    await _saveCows();
+  }
+
+  void _handleBlePacket(BleTelemetryPacket packet) {
+    if (_cows.isEmpty) return;
+
+    var idx = _cows.indexWhere((c) => c.tag.trim().toUpperCase() == packet.collarId.toUpperCase());
+    if (idx < 0 && liveCowId != null) {
+      idx = _cows.indexWhere((c) => c.id == liveCowId);
+    }
+    if (idx < 0) idx = 0;
+
+    final cow = _cows[idx];
+
+    if (!packet.hasValidCoordinates) {
+      _cows[idx] = cow.copyWith(lastSeen: packet.receivedAt);
+      notifyListeners();
+      return;
+    }
+
+    final updated = cow.copyWith(
+      lat: packet.lat,
+      lng: packet.lng,
+      lastSeen: packet.receivedAt,
+    );
+    _cows[idx] = updated;
+
+    // If ranch is still on Chihuahua demo coordinates and real fix is > 5 km away,
+    // automatically center the ranch on the collar's first real GPS fix.
+    final isDemoCenter =
+        (_ranch.centerLat - RanchSettings.demo.centerLat).abs() < 0.0001 &&
+        (_ranch.centerLng - RanchSettings.demo.centerLng).abs() < 0.0001;
+    final distFromCenter = _ranch.toMeters(packet.lat, packet.lng).distance;
+    if (isDemoCenter && distFromCenter > 5000) {
+      unawaited(centerRanchAt(packet.lat, packet.lng));
+      return;
+    }
+
+    final inside = isInside(updated);
+    final was = _inside[updated.id];
+    _inside[updated.id] = inside;
+    if (was != null && was != inside) {
+      _events.add(RangeEvent(cow: updated, left: !inside, distance: distanceOf(updated)));
+    }
+
+    unawaited(_saveCows());
+    notifyListeners();
+  }
 
   Cow? byId(String id) {
     for (final c in _cows) {
@@ -320,6 +407,7 @@ class HerdStore extends ChangeNotifier {
     final now = DateTime.now();
     for (var i = 0; i < _cows.length; i++) {
       final c = _cows[i];
+      if (ble.isConnected && c.id == liveCowId) continue;
       final pos = metersOf(c);
       final w = _wander.putIfAbsent(c.id, () => _initialWander(c, pos));
       Offset next;
@@ -379,6 +467,8 @@ class HerdStore extends ChangeNotifier {
 
   @override
   void dispose() {
+    ble.removeListener(notifyListeners);
+    ble.dispose();
     _timer?.cancel();
     _events.close();
     super.dispose();
